@@ -136,6 +136,14 @@ test("every Overview panel is shown by default (an older file gets that too) and
   }
 });
 
+test("notifyUpstreamCommits is off by default and stored as a boolean", () => {
+  fs.writeFileSync(process.env.SETTINGS_JSON_PATH, JSON.stringify({ density: "compact" }));
+  assert.equal(loadSettings().notifyUpstreamCommits, false);
+  assert.equal(updateSettings({ notifyUpstreamCommits: true }).notifyUpstreamCommits, true);
+  assert.equal(updateSettings({ notifyUpstreamCommits: 0 }).notifyUpstreamCommits, false);
+  assert.equal(loadSettings().notifyUpstreamCommits, false);
+});
+
 test("intelVramSudo is opt-in and stored as a boolean", () => {
   fs.writeFileSync(process.env.SETTINGS_JSON_PATH, JSON.stringify({ density: "compact" }));
   assert.equal(loadSettings().intelVramSudo, false);

@@ -114,7 +114,12 @@ const ROOT = path.resolve(__dirname, "..");
 const SERVER_VERSION = readServerVersion(ROOT);
 /** Lazy self-update check: the upstream answer is reused for six hours after a
  * successful check; a failed check backs off from five minutes. */
-const updateChecker = createUpdateChecker({ currentVersion: SERVER_VERSION });
+const updateChecker = createUpdateChecker({
+  currentVersion: SERVER_VERSION,
+  root: ROOT,
+  // Off unless Settings asks. The commits URL stays the constant in updateCheck.js.
+  commitNotifyEnabled: () => getSettings().notifyUpstreamCommits === true,
+});
 
 // Default to loopback. A non-loopback bind without SPARKDASH_TOKEN stays OPEN —
 // anyone who can reach the port can mutate settings and power units — unless

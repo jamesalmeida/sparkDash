@@ -36,15 +36,25 @@ export function rememberDismissedVersion(version: string): void {
  * A notice is worth opening once per upstream version per browser. A later
  * upstream version has a different `latestVersion`, so it opens again.
  */
+/**
+ * What "not now" remembers. A version notice uses the upstream version. A commit
+ * notice also includes the upstream tip, so a later commit on the same version
+ * opens again, and dismissing a version does not hide a commit notice.
+ */
+export function updateDismissToken(status: UpdateStatus | null): string | null {
+  if (!status || status.updateAvailable !== true) return null;
+  if ((status.commitsBehind ?? 0) > 0 && status.upstreamTip) {
+    return `${status.latestVersion ?? ""}@${status.upstreamTip}`;
+  }
+  return status.latestVersion ?? null;
+}
+
 export function shouldOfferUpdate(
   status: UpdateStatus | null,
   dismissedVersion: string | null,
 ): boolean {
-  return (
-    status?.updateAvailable === true &&
-    Boolean(status.latestVersion) &&
-    status.latestVersion !== dismissedVersion
-  );
+  const token = updateDismissToken(status);
+  return Boolean(token) && token !== dismissedVersion;
 }
 
 interface UpdateAvailableDialogProps {
@@ -104,9 +114,43 @@ export function UpdateAvailableDialog({ status, open, onClose }: UpdateAvailable
         </div>
 
         <div className="modal-sheet__body space-y-3">
-          <p className="text-xs leading-relaxed text-muted">
-            {t("update.summary", { latest: `v${latest}`, current })}
-          </p>
+          {(status.commitsBehind ?? 0) > 0 && status.latestVersion === status.currentVersion ? (
+            <p className="text-xs leading-relaxed text-muted">
+              {t("update.commitsBehind", { count: status.commitsBehind })}
+            </p>
+          ) : (
+            <p className="text-xs leading-relaxed text-muted">
+              {t("update.summary", { latest: `v${latest}`, current })}
+            </p>
+          )}
+          {(status.commitsBehind ?? 0) > 0 ? (
+            <div className="space-y-2 text-xs leading-relaxed text-muted">
+              {status.latestVersion !== status.currentVersion ? (
+                <p>{t("update.commitsBehind", { count: status.commitsBehind })}</p>
+              ) : null}
+              {status.commits && status.commits.length > 0 ? (
+                <ul className="list-disc space-y-1 pl-4 text-text">
+                  {status.commits.slice(0, 2).map((commit) => (
+                    <li key={commit.sha}>{commit.subject}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {status.commitsUrl ? (
+                <a href={status.commitsUrl} target="_blank" rel="noopener noreferrer">
+                  {t("update.commitsCompare")}
+                </a>
+              ) : null}
+            </div>
+          ) : null}
+          {status.commitSource === "none" ? (
+            <p className="text-xs leading-relaxed text-muted">{t("update.commitsNoGit")}</p>
+          ) : null}
+          {status.commitSource === "env" ? (
+            <p className="text-xs leading-relaxed text-muted">{t("update.commitsFromEnv")}</p>
+          ) : null}
+          {status.commitsFetched && status.commitsAnchored === false && status.commitSource && status.commitSource !== "none" && (status.commitsBehind ?? 0) === 0 ? (
+            <p className="text-xs leading-relaxed text-muted">{t("update.commitsUnplaced")}</p>
+          ) : null}
           {status.notes ? (
             <div className="max-h-56 overflow-y-auto rounded border border-border bg-surface-elevated p-2.5">
               <ChangelogBody body={status.notes} />

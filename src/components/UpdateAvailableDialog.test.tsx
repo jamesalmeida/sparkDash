@@ -10,6 +10,7 @@ import {
   readDismissedVersion,
   rememberDismissedVersion,
   shouldOfferUpdate,
+  updateDismissToken,
 } from "./UpdateAvailableDialog";
 
 const status: UpdateStatus = {
@@ -109,11 +110,71 @@ describe("shouldOfferUpdate", () => {
     expect(shouldOfferUpdate(null, null)).toBe(false);
   });
 
+  it("shows the commits that are not in this checkout", () => {
+    const tip = "a".repeat(40);
+    const base = "c".repeat(40);
+    render(
+      <UpdateAvailableDialog
+        status={{
+          ...status,
+          currentVersion: "2.76.0",
+          latestVersion: "2.76.0",
+          commitsBehind: 2,
+          commits: [
+            { sha: tip, subject: "Fix the gauge" },
+            { sha: "b".repeat(40), subject: "Second subject" },
+          ],
+          commitsUrl: `https://github.com/MiaAI-Lab/sparkDash/compare/${base}...main`,
+          commitSource: "git",
+          upstreamTip: tip,
+          commitsAnchored: true,
+          commitsFetched: true,
+        }}
+        open
+        onClose={() => {}}
+      />
+    );
+    const text = dialog()!.textContent ?? "";
+    expect(text).toContain("2 commits on upstream main are not in this checkout");
+    expect(text).toContain("Fix the gauge");
+    expect(text).toContain("Second subject");
+    expect(text).not.toContain("is available");
+    expect(dialog()!.querySelector("a[href*='compare/']")?.getAttribute("href")).toContain(base);
+  });
+
+  it("says when this install has no git history", () => {
+    render(
+      <UpdateAvailableDialog
+        status={{ ...status, commitSource: "none", commitsFetched: true, commitsBehind: null }}
+        open
+        onClose={() => {}}
+      />
+    );
+    expect(dialog()!.textContent).toContain("no git history");
+    expect(dialog()!.textContent).toContain("SPARKDASH_GIT_SHA");
+  });
+
   it("does not offer a version this browser already dismissed", () => {
     rememberDismissedVersion("2.76.0");
     expect(readDismissedVersion()).toBe("2.76.0");
     expect(shouldOfferUpdate(status, readDismissedVersion())).toBe(false);
     // A later upstream version is a new decision, not a repeat.
     expect(shouldOfferUpdate({ ...status, latestVersion: "2.76.1" }, readDismissedVersion())).toBe(true);
+  });
+
+  it("a later upstream commit reopens a notice the version alone would not", () => {
+    const tip = "a".repeat(40);
+    const commits = {
+      ...status,
+      currentVersion: "2.76.0",
+      latestVersion: "2.76.0",
+      commitsBehind: 2,
+      upstreamTip: tip,
+      commitSource: "git" as const,
+    };
+    expect(updateDismissToken(commits)).toBe(`2.76.0@${tip}`);
+    expect(shouldOfferUpdate(commits, "2.76.0")).toBe(true);
+    expect(shouldOfferUpdate(commits, `2.76.0@${tip}`)).toBe(false);
+    expect(shouldOfferUpdate({ ...commits, upstreamTip: "b".repeat(40) }, `2.76.0@${tip}`)).toBe(true);
   });
 });

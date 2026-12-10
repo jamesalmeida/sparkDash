@@ -8,11 +8,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  commitsAheadOfHistory,
   compareVersions,
   createUpdateChecker,
   extractChangelogNotes,
+  parseCommitList,
   parseManifestVersion,
   updateChecksDisabled,
+  upstreamCommitUrl,
 } from "../updateCheck.js";
 
 const CHANGELOG_URL = "https://example.test/CHANGELOG.md";
@@ -328,4 +331,175 @@ test("changelog notes cover the unreleased section and versions newer than the r
     extractChangelogNotes("## [Unreleased]\n" + "x".repeat(100), "2.75.0", 20).length,
     20,
   );
+});
+
+const sha = (char) => char.repeat(40);
+const COMMITS_URL = "https://api.github.com/repos/MiaAI-Lab/sparkDash/commits?sha=main&per_page=100";
+
+test("commits not in the running history are the ones ahead, and local-only commits are not", () => {
+  const upstream = [
+    { sha: sha("a"), subject: "newest subject" },
+    { sha: sha("b"), subject: "middle subject" },
+    { sha: sha("c"), subject: "already have this" },
+  ];
+  // `d` is an unpushed local commit. It must not look like the checkout contains main.
+  const history = new Set([sha("c"), sha("d")]);
+  const counted = commitsAheadOfHistory(upstream, history);
+  assert.equal(counted.commitsBehind, 2);
+  assert.deepEqual(counted.commits.map((commit) => commit.subject), ["newest subject", "middle subject"]);
+  assert.equal(counted.baseSha, sha("c"));
+  assert.equal(upstreamCommitUrl(counted.baseSha, counted.commitsBehind), `https://github.com/MiaAI-Lab/sparkDash/compare/${sha("c")}...main`);
+
+  assert.equal(commitsAheadOfHistory(upstream, new Set([sha("a"), sha("c"), sha("d")])).commitsBehind, 0);
+  assert.equal(upstreamCommitUrl(sha("a"), 0), null);
+  // No shared ancestor in the window: unknown, not zero.
+  assert.equal(commitsAheadOfHistory(upstream, new Set([sha("d")])).commitsBehind, null);
+});
+
+test("a commit list keeps sha and the first subject line", () => {
+  const parsed = parseCommitList([
+    { sha: sha("a"), commit: { message: "Fix the gauge\n\nLonger body" } },
+    { sha: "not-a-sha", commit: { message: "skip" } },
+    { sha: sha("b").toUpperCase(), commit: { message: "" } },
+  ]);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].subject, "Fix the gauge");
+  assert.equal(parsed[1].sha, sha("b"));
+  assert.equal(parsed[1].subject, sha("b").slice(0, 7));
+  assert.deepEqual(parseCommitList({}), []);
+});
+
+test("the commit notice stays off unless asked, and then counts commits the checkout lacks", async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    if (String(url).startsWith(COMMITS_URL)) {
+      return new Response(JSON.stringify([
+        { sha: sha("a"), commit: { message: "newest subject" } },
+        { sha: sha("b"), commit: { message: "middle subject" } },
+        { sha: sha("c"), commit: { message: "already have this" } },
+      ]), { status: 200 });
+    }
+    if (String(url).endsWith("CHANGELOG.md")) return textResponse("## [Unreleased]\n- Pending\n");
+    return manifestResponse("2.75.4");
+  };
+  const readHistory = async () => ({ source: "git", shas: [sha("c"), sha("d")] });
+  const off = createUpdateChecker({
+    enabled: true,
+    currentVersion: "2.75.4",
+    changelogUrl: CHANGELOG_URL,
+    fetchImpl,
+    readHistory,
+    commitNotifyEnabled: () => false,
+  });
+  const versionOnly = await off.status();
+  assert.equal(versionOnly.updateAvailable, false);
+  assert.equal("commitsBehind" in versionOnly, false);
+  assert.equal(calls.some((url) => url.startsWith(COMMITS_URL)), false);
+
+  calls.length = 0;
+  const on = createUpdateChecker({
+    enabled: true,
+    currentVersion: "2.75.4",
+    changelogUrl: CHANGELOG_URL,
+    fetchImpl,
+    readHistory,
+    commitNotifyEnabled: () => true,
+  });
+  const withCommits = await on.status();
+  assert.equal(withCommits.updateAvailable, true);
+  assert.equal(withCommits.commitsBehind, 2);
+  assert.deepEqual(withCommits.commits.map((commit) => commit.subject), ["newest subject", "middle subject"]);
+  assert.equal(withCommits.commitSource, "git");
+  assert.equal(withCommits.commitsUrl, `https://github.com/MiaAI-Lab/sparkDash/compare/${sha("c")}...main`);
+  assert.equal(calls.filter((url) => url === COMMITS_URL).length, 1);
+
+  // Cached: a second read does not ask GitHub again.
+  await on.status();
+  assert.equal(calls.filter((url) => url === COMMITS_URL).length, 1);
+});
+
+test("no git history does not call the commits API and says the source is none", async () => {
+  const calls = [];
+  const checker = createUpdateChecker({
+    enabled: true,
+    currentVersion: "2.75.0",
+    changelogUrl: CHANGELOG_URL,
+    commitNotifyEnabled: () => true,
+    readHistory: async () => ({ source: "none", shas: [] }),
+    fetchImpl: async (url) => {
+      calls.push(String(url));
+      if (String(url).endsWith("CHANGELOG.md")) return textResponse("## [Unreleased]\n- Pending\n");
+      return manifestResponse("2.76.0");
+    },
+  });
+  const status = await checker.status();
+  assert.equal(status.updateAvailable, true);
+  assert.equal(status.commitSource, "none");
+  assert.equal(status.commitsBehind, null);
+  assert.equal(calls.some((url) => url.startsWith("https://api.github.com/")), false);
+});
+
+test("a recorded build sha counts commits after it, and a rate limit stays quiet", async () => {
+  const time = clock();
+  let limited = false;
+  let commitCalls = 0;
+  const checker = createUpdateChecker({
+    enabled: true,
+    currentVersion: "2.75.4",
+    changelogUrl: CHANGELOG_URL,
+    now: time.now,
+    ttlMs: 60_000,
+    retryBaseMs: 1_000,
+    commitNotifyEnabled: () => true,
+    readHistory: async () => ({ source: "env", shas: [sha("c").slice(0, 12)] }),
+    fetchImpl: async (url) => {
+      if (String(url).startsWith(COMMITS_URL)) {
+        commitCalls += 1;
+        if (limited) return new Response("rate limit", { status: 429 });
+        return new Response(JSON.stringify([
+          { sha: sha("a"), commit: { message: "after the image" } },
+          { sha: sha("c"), commit: { message: "the image" } },
+        ]), { status: 200 });
+      }
+      if (String(url).endsWith("CHANGELOG.md")) return textResponse("## [Unreleased]\n- Pending\n");
+      return manifestResponse("2.75.4");
+    },
+  });
+
+  const first = await checker.status();
+  assert.equal(first.commitsBehind, 1);
+  assert.equal(first.commitSource, "env");
+  assert.equal(first.commits[0].subject, "after the image");
+  assert.equal(first.updateAvailable, true);
+
+  limited = true;
+  time.advance(61_000);
+  const held = await checker.status();
+  // The last good count is kept, and the version answer is still there.
+  assert.equal(held.commitsBehind, 1);
+  assert.equal(held.latestVersion, "2.75.4");
+  assert.equal(commitCalls, 2);
+
+  time.advance(100);
+  await checker.status();
+  assert.equal(commitCalls, 2);
+});
+
+test("SPARKDASH_UPDATE_CHECK=off does not fetch commits even when the setting is on", async () => {
+  let calls = 0;
+  const checker = createUpdateChecker({
+    enabled: false,
+    currentVersion: "2.75.4",
+    commitNotifyEnabled: () => true,
+    readHistory: async () => ({ source: "git", shas: [sha("c")] }),
+    fetchImpl: async () => {
+      calls += 1;
+      return manifestResponse("9.9.9");
+    },
+  });
+  const status = await checker.status();
+  assert.equal(calls, 0);
+  assert.equal(status.enabled, false);
+  assert.equal("commitsBehind" in status, false);
 });

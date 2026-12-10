@@ -135,6 +135,12 @@ const DEFAULTS = Object.freeze({
    * showcase or model launch owns the unit.
    */
   llmStreamSample: false,
+  /**
+   * Also say when upstream main has commits this checkout does not contain.
+   * Off by default, so the update notice stays a version comparison.
+   * SPARKDASH_UPDATE_CHECK=off still disables every outbound check.
+   */
+  notifyUpstreamCommits: false,
 });
 
 const POLL_INTERVAL_MIN_MS = 500;
@@ -324,6 +330,7 @@ function _clampSettings(settings) {
   }
   // Ensure the stream-sample switch is boolean
   s.llmStreamSample = Boolean(s.llmStreamSample);
+  s.notifyUpstreamCommits = Boolean(s.notifyUpstreamCommits);
   // Ensure temperatureUnit is valid
   if (s.temperatureUnit !== "celsius" && s.temperatureUnit !== "fahrenheit") {
     s.temperatureUnit = DEFAULTS.temperatureUnit;

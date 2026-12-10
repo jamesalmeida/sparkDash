@@ -169,7 +169,14 @@
     "keepsData": "Settings and history live on the host and are kept. sparkDash never updates itself.",
     "fullChangelog": "Full changelog",
     "notNow": "Not now",
-    "unknown": "unknown"
+    "unknown": "unknown",
+    "commitsBehind": "{{count}} commits on upstream main are not in this checkout.",
+    "commitsBadge": "{{count}} commits on upstream main are not in this checkout",
+    "commitsShort": "{{count}} commits",
+    "commitsCompare": "See the commits",
+    "commitsNoGit": "This install has no git history, so only the version is compared. Set SPARKDASH_GIT_SHA to the commit it was built from to count commits.",
+    "commitsFromEnv": "The commit count uses SPARKDASH_GIT_SHA, not a git checkout.",
+    "commitsUnplaced": "The running commit is not in the recent history of upstream main, so the commit count is unknown."
   },
   "app": {
     "settingsError": "Could not load settings: {{detail}}. Reload to retry.",

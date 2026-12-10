@@ -15,3 +15,7 @@ _Avoid_: Latest release, GitHub version
 **Update notification**:
 A notice in the dashboard that the upstream version is newer than the running version.
 _Avoid_: Update alert, upgrade prompt
+
+**Commits behind**:
+Commits on upstream `main` that are not ancestors of the running `HEAD`. Local commits that were never pushed are not "caught up".
+_Avoid_: Commits ahead, SHA mismatch

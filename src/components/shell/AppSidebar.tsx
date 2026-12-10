@@ -53,6 +53,8 @@ interface AppSidebarProps {
   showTraining?: boolean;
   /** Upstream version to offer when it is newer than the running one. */
   updateVersion?: string | null;
+  /** Commit count to offer when the versions match but main has moved. */
+  updateCommits?: number | null;
   /** Reopens the update notice. */
   onOpenUpdate?: () => void;
 }
@@ -192,6 +194,7 @@ export function AppSidebar({
   showApiKeys = false,
   showTraining = false,
   updateVersion = null,
+  updateCommits = null,
   onOpenUpdate,
 }: AppSidebarProps) {
   const { t } = useTranslation("shell");
@@ -494,11 +497,18 @@ export function AppSidebar({
       ) : null}
 
       <div className="rail-foot">
-        {updateVersion ? (
-          <button type="button" className="rail-update" onClick={onOpenUpdate}>
+        {updateVersion || (updateCommits != null && updateCommits > 0) ? (
+          <button
+            type="button"
+            className="rail-update"
+            onClick={onOpenUpdate}
+            aria-label={updateVersion ? t("update.badge", { version: updateVersion }) : t("update.commitsBadge", { count: updateCommits ?? 0 })}
+          >
             <span className="rail-update__dot" aria-hidden />
             <span className="rail-update__label">{t("update.available")}</span>
-            <span className="rail-update__version">v{updateVersion}</span>
+            <span className="rail-update__version">
+              {updateVersion ? `v${updateVersion}` : t("update.commitsShort", { count: updateCommits ?? 0 })}
+            </span>
           </button>
         ) : null}
         <div className="rail-settings">

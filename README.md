@@ -192,7 +192,7 @@ Full history: [CHANGELOG.md](./CHANGELOG.md)
 | **Prometheus** | Opt-in `GET /metrics` export (see [Prometheus](#prometheus)) |
 | **Metrics history** | Opt-in (**Settings → Metrics history**): 48 h of 1-minute and 30 days of 15-minute avg/max per unit — GPU, memory headroom, CPU, RAM, network, LLM tok/s and KV fill — kept by the server across reloads and restarts and charted in a History panel on the unit page (1h–30d, shared crosshair). The 8 h GPU chart and 7-day Temps history are always on |
 | **Restart from the UI** | When the fleet changes and Energy needs a restart, a **Restart sparkDash** button restarts the Docker container (only offered when it can) |
-| **Update notification** | When upstream `main` moves ahead of the running version, a dismissible popup and a rail/top-bar badge show both versions, the applicable `CHANGELOG.md` notes and the manual upgrade command; the answer is reused for 6 h after a successful check (failures back off from 5 min), silent when offline, disabled with `SPARKDASH_UPDATE_CHECK=off` |
+| **Update notification** | When upstream `main` moves ahead of the running version, a dismissible popup and a rail/top-bar badge show both versions, the applicable `CHANGELOG.md` notes and the manual upgrade command; the answer is reused for 6 h after a successful check (failures back off from 5 min), silent when offline, disabled with `SPARKDASH_UPDATE_CHECK=off`. **Settings → Also notify about new commits** (off by default) also counts commits on `main` that the running checkout does not contain |
 | **Themes** | Dark, light, cool white, OLED — neutral palettes, persisted in `localStorage` |
 | **Secrets** | SSH passwords AES-256-GCM encrypted; never in `sparks.json` or API responses |
 | **Docker-first** | Single privileged container for host metrics; prod and dev Compose files |
@@ -1239,6 +1239,7 @@ Copy `.env.example` to `.env` if needed:
 | `SPARKDASH_ALLOW_OPEN_REMOTE` | `1` | Unset, empty, or `1`: a non-loopback bind without `SPARKDASH_TOKEN` stays open. `0`: refuse to start without a token (fail closed). |
 | `SPARKDASH_ALLOWED_HOSTS` | _(empty)_ | Only for a reverse proxy on a custom domain: comma-separated names a loopback bind should also answer to. `localhost`, IP addresses, this machine's hostname and its Tailscale name work without it. |
 | `SPARKDASH_UPDATE_CHECK` | _(empty)_ | Set to `off` (`0`, `false`, `no` also work) to disable the dashboard's outbound check for a newer upstream version. Unset keeps the check on. |
+| `SPARKDASH_GIT_SHA` | _(empty)_ | Commit the running build was made from, for an install with no `.git` (a published image). Used only when **Also notify about new commits** is on. A git checkout uses its own `HEAD` instead. |
 | `SPARKDASH_MQTT_PASSWORD` | _(empty)_ | Password for the MQTT broker configured in Settings → MQTT (the URL and username live in `settings.json`). Read once at startup. |
 | `SPARKDASH_HA_TOKEN` | _(empty)_ | Long-lived Home Assistant access token for [power meters](./docs/POWER-METERS.md) (the URL and outlets live in `config/power-meters.json`). Read once at startup. |
 | `SPARKDASH_APIKEYS_BRIDGE_SOCKET` | _(empty)_ | Unix socket of the API keys bridge (see [API Keys](#api-keys)). Read once at startup. |

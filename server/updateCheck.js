@@ -13,7 +13,15 @@
  * once per TTL after a successful check; a failure is silent and retried with
  * capped exponential backoff from five minutes. The check is lazy: no timer
  * runs while nobody asks for the status.
+ *
+ * Settings can also ask how many commits on upstream `main` are not ancestors
+ * of the running HEAD. That look is off unless the setting says so, uses the
+ * fixed commits URL below (never a settings value), and shares the same quiet
+ * backoff. A rate limit or a checkout with no git history leaves the version
+ * answer alone.
  */
+import { execFile } from "node:child_process";
+import fs from "node:fs";
 
 const DEFAULT_SOURCE_URL =
   "https://raw.githubusercontent.com/MiaAI-Lab/sparkDash/main/package.json";
@@ -24,6 +32,16 @@ const DEFAULT_SOURCE_URL =
  */
 const DEFAULT_CHANGELOG_URL =
   "https://raw.githubusercontent.com/MiaAI-Lab/sparkDash/main/CHANGELOG.md";
+/**
+ * Recent commits on upstream main. The repository and branch are fixed; nothing
+ * in settings can point this somewhere else. Two pages at most, and only when
+ * Settings has asked to count commits.
+ */
+const UPSTREAM_COMMITS_URL =
+  "https://api.github.com/repos/MiaAI-Lab/sparkDash/commits?sha=main&per_page=100";
+const COMPARE_URL_PREFIX = "https://github.com/MiaAI-Lab/sparkDash/compare/";
+const COMMITS_PAGE_URL = "https://github.com/MiaAI-Lab/sparkDash/commits/main";
+const MAX_COMMIT_PAGES = 2;
 const FETCH_TIMEOUT_MS = 5_000;
 /** Reuse a successful answer for six hours. */
 export const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
@@ -107,6 +125,135 @@ export function extractChangelogNotes(markdown, currentVersion, maxChars = 6000)
 }
 
 /**
+ * Commits from one GitHub commits-API page, newest first. A missing subject
+ * falls back to the short sha so the commit still counts.
+ * @param {unknown} data
+ * @returns {{ sha: string, subject: string }[]}
+ */
+export function parseCommitList(data) {
+  if (!Array.isArray(data)) return [];
+  const commits = [];
+  for (const row of data) {
+    const sha = typeof row?.sha === "string" ? row.sha.trim().toLowerCase() : "";
+    if (!/^[0-9a-f]{40}$/.test(sha)) continue;
+    const message = typeof row?.commit?.message === "string" ? row.commit.message : "";
+    const subject = message.split(/\r?\n/, 1)[0].trim().slice(0, 120) || sha.slice(0, 7);
+    commits.push({ sha, subject });
+  }
+  return commits;
+}
+
+/**
+ * Whether `fullSha` is in the running history. A shorter recorded sha (an image
+ * build that only kept a prefix) matches as a prefix; a local-only commit that
+ * is not on this list simply is not a hit.
+ * @param {Set<string>} history
+ * @param {string} fullSha
+ */
+export function historyHasCommit(history, fullSha) {
+  if (history.has(fullSha)) return true;
+  for (const sha of history) {
+    if (sha.length >= 7 && sha.length < 40 && fullSha.startsWith(sha)) return true;
+  }
+  return false;
+}
+
+/**
+ * Upstream commits, newest first, that are not ancestors of the running HEAD.
+ * Walking stops at the first sha the local history already contains, so extra
+ * local commits that GitHub has never seen do not count as "caught up", and
+ * they are never sent anywhere. No shared ancestor in this window means the
+ * count is unknown (`commitsBehind: null`), not zero.
+ * @param {{ sha: string, subject: string }[]} upstream
+ * @param {Set<string>} history
+ */
+export function commitsAheadOfHistory(upstream, history) {
+  const behind = [];
+  let baseSha = null;
+  for (const commit of upstream) {
+    if (historyHasCommit(history, commit.sha)) {
+      baseSha = commit.sha;
+      break;
+    }
+    behind.push(commit);
+  }
+  if (!baseSha) {
+    return {
+      commitsBehind: null,
+      commits: [],
+      baseSha: null,
+      upstreamTip: upstream[0]?.sha ?? null,
+    };
+  }
+  return {
+    commitsBehind: behind.length,
+    commits: behind.slice(0, 2),
+    baseSha,
+    upstreamTip: upstream[0]?.sha ?? null,
+  };
+}
+
+/** Compare link for a sha that came back from the commits API, or the branch page. */
+export function upstreamCommitUrl(baseSha, behind) {
+  if (behind === 0) return null;
+  if (typeof baseSha === "string" && /^[0-9a-f]{40}$/.test(baseSha)) {
+    return `${COMPARE_URL_PREFIX}${baseSha}...main`;
+  }
+  return COMMITS_PAGE_URL;
+}
+
+function commitsPageUrl(page) {
+  return page <= 1 ? UPSTREAM_COMMITS_URL : `${UPSTREAM_COMMITS_URL}&page=${page}`;
+}
+
+function normalizeRecordedSha(value) {
+  const sha = String(value ?? "").trim().toLowerCase();
+  return /^[0-9a-f]{7,40}$/.test(sha) ? sha : null;
+}
+
+/**
+ * Ancestors of HEAD, including HEAD, from the local checkout. This does not
+ * fetch. A missing checkout or a git that cannot answer yields null.
+ * @param {string | undefined} root
+ * @returns {Promise<string[] | null>}
+ */
+export function readGitAncestors(root) {
+  if (!root) return Promise.resolve(null);
+  let present = false;
+  try {
+    present = fs.existsSync(`${root}/.git`);
+  } catch {
+    present = false;
+  }
+  if (!present) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["-C", root, "rev-list", "HEAD"],
+      {
+        timeout: 4000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: {
+          PATH: process.env.PATH || "",
+          HOME: process.env.HOME || "",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+        },
+      },
+      (err, stdout) => {
+        if (err || typeof stdout !== "string") return resolve(null);
+        const shas = stdout
+          .split("\n")
+          .map((line) => line.trim().toLowerCase())
+          .filter((line) => /^[0-9a-f]{40}$/.test(line));
+        resolve(shas.length ? shas : null);
+      }
+    );
+  });
+}
+
+/**
  * One checker per server process. `status()` is the only entry point: it returns
  * the cached answer, starting a single-flight fetch when the answer is stale.
  *
@@ -119,6 +266,9 @@ export function extractChangelogNotes(markdown, currentVersion, maxChars = 6000)
  * @param {number} [options.ttlMs]
  * @param {number} [options.retryBaseMs]
  * @param {boolean} [options.enabled]
+ * @param {string} [options.root] checkout root, for `git rev-list` when commit notices are on
+ * @param {() => boolean} [options.commitNotifyEnabled] Settings toggle; default off, so the version check is unchanged
+ * @param {() => Promise<{ source: "git" | "env" | "none", shas: string[] }>} [options.readHistory]
  */
 export function createUpdateChecker({
   currentVersion = null,
@@ -129,6 +279,9 @@ export function createUpdateChecker({
   ttlMs = DEFAULT_TTL_MS,
   retryBaseMs = RETRY_BASE_MS,
   enabled = !updateChecksDisabled(),
+  root,
+  commitNotifyEnabled = () => false,
+  readHistory = null,
 } = {}) {
   const current =
     typeof currentVersion === "string" && DOTTED_NUMBERS.test(currentVersion.trim())
@@ -144,6 +297,23 @@ export function createUpdateChecker({
   let nextAttemptAt = 0;
   /** @type {Promise<void> | null} */
   let inFlight = null;
+  /** Commit-count cache, independent so a version hit does not skip a first commit look. */
+  let commitCheckedAt = null;
+  let commitFailures = 0;
+  let commitNextAttemptAt = 0;
+  /** @type {Promise<void> | null} */
+  let commitFlight = null;
+  /** @type {object | null} */
+  let commitResult = null;
+
+  async function loadHistory() {
+    if (readHistory) return readHistory();
+    const shas = await readGitAncestors(root);
+    if (shas) return { source: "git", shas };
+    const stamped = normalizeRecordedSha(process.env.SPARKDASH_GIT_SHA);
+    if (stamped) return { source: "env", shas: [stamped] };
+    return { source: "none", shas: [] };
+  }
 
   async function fetchText(url, accept) {
     const res = await fetchImpl(url, {
@@ -182,27 +352,163 @@ export function createUpdateChecker({
     }
   }
 
+  function scheduleCommitRetry() {
+    commitFailures += 1;
+    const backoff = Math.min(ttlMs, retryBaseMs * 2 ** Math.min(commitFailures - 1, 16));
+    commitNextAttemptAt = now() + Math.round(backoff * (0.8 + Math.random() * 0.4));
+  }
+
+  async function fetchCommitPage(page) {
+    const url = commitsPageUrl(page);
+    let res;
+    try {
+      res = await fetchImpl(url, {
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "sparkdash",
+        },
+      });
+    } catch {
+      const error = new Error("offline");
+      error.code = "offline";
+      throw error;
+    }
+    if (res?.url && !String(res.url).startsWith("https://api.github.com/")) {
+      const error = new Error("unavailable");
+      error.code = "unavailable";
+      throw error;
+    }
+    if (res?.status === 403 || res?.status === 429) {
+      const error = new Error("rate_limit");
+      error.code = "rate_limit";
+      throw error;
+    }
+    if (!res?.ok) {
+      const error = new Error("unavailable");
+      error.code = "unavailable";
+      throw error;
+    }
+    const text = await res.text();
+    if (text.length > 2_000_000) {
+      const error = new Error("unavailable");
+      error.code = "unavailable";
+      throw error;
+    }
+    const commits = parseCommitList(JSON.parse(text));
+    return { commits, full: commits.length === 100 };
+  }
+
+  async function checkCommits() {
+    let history;
+    try {
+      history = await loadHistory();
+    } catch {
+      history = { source: "none", shas: [] };
+    }
+    const source = history?.source === "git" || history?.source === "env" ? history.source : "none";
+    const shas = Array.isArray(history?.shas) ? history.shas.filter((sha) => typeof sha === "string" && sha.length >= 7) : [];
+    if (shas.length === 0) {
+      // Nothing to ask GitHub. Remember that so the notice can say why.
+      commitResult = {
+        source: "none",
+        commitsBehind: null,
+        commits: [],
+        commitsUrl: null,
+        upstreamTip: null,
+        anchored: false,
+        fetched: true,
+      };
+      commitCheckedAt = now();
+      commitFailures = 0;
+      commitNextAttemptAt = 0;
+      return;
+    }
+    try {
+      const first = await fetchCommitPage(1);
+      let upstream = first.commits;
+      let counted = commitsAheadOfHistory(upstream, new Set(shas));
+      if (counted.commitsBehind === null && first.full) {
+        const second = await fetchCommitPage(2);
+        upstream = upstream.concat(second.commits);
+        counted = commitsAheadOfHistory(upstream, new Set(shas));
+      }
+      const behind = counted.commitsBehind;
+      commitResult = {
+        source,
+        commitsBehind: behind,
+        commits: counted.commits,
+        commitsUrl: upstreamCommitUrl(counted.baseSha, behind),
+        upstreamTip: counted.upstreamTip,
+        anchored: behind !== null,
+        fetched: true,
+      };
+      commitCheckedAt = now();
+      commitFailures = 0;
+      commitNextAttemptAt = 0;
+    } catch {
+      // The version answer stands. Keep the last commit count if we had one.
+      scheduleCommitRetry();
+      if (!commitCheckedAt) {
+        commitResult = {
+          source,
+          commitsBehind: null,
+          commits: [],
+          commitsUrl: null,
+          upstreamTip: null,
+          anchored: false,
+          fetched: false,
+        };
+      }
+    }
+  }
+
+  function versionPayload() {
+    return {
+      enabled,
+      currentVersion: current,
+      latestVersion: latest,
+      // true: upstream is newer. false: up to date. null: not known (yet).
+      updateAvailable: current && latest ? compareVersions(latest, current) > 0 : null,
+      /** Release notes for versions newer than `currentVersion`. */
+      notes,
+      checkedAt,
+    };
+  }
+
   return {
     async status() {
-      if (enabled) {
-        const at = now();
-        const stale = checkedAt === null || at - checkedAt >= ttlMs;
-        if (!inFlight && stale && at >= nextAttemptAt) {
-          inFlight = check().finally(() => {
-            inFlight = null;
-          });
-        }
-        if (inFlight) await inFlight;
+      if (!enabled) return versionPayload();
+      const at = now();
+      const stale = checkedAt === null || at - checkedAt >= ttlMs;
+      if (!inFlight && stale && at >= nextAttemptAt) {
+        inFlight = check().finally(() => {
+          inFlight = null;
+        });
       }
+      const wantCommits = commitNotifyEnabled() === true;
+      const commitsStale = commitCheckedAt === null || at - commitCheckedAt >= ttlMs;
+      if (wantCommits && !commitFlight && commitsStale && at >= commitNextAttemptAt) {
+        commitFlight = checkCommits().finally(() => {
+          commitFlight = null;
+        });
+      }
+      await Promise.all([inFlight, wantCommits ? commitFlight : null]);
+      const version = versionPayload();
+      // Read the toggle again: turning it off must not change the version answer.
+      if (commitNotifyEnabled() !== true) return version;
+      const info = commitResult;
+      const behind = typeof info?.commitsBehind === "number" ? info.commitsBehind : null;
       return {
-        enabled,
-        currentVersion: current,
-        latestVersion: latest,
-        // true: upstream is newer. false: up to date. null: not known (yet).
-        updateAvailable: current && latest ? compareVersions(latest, current) > 0 : null,
-        /** Release notes for versions newer than `currentVersion`. */
-        notes,
-        checkedAt,
+        ...version,
+        updateAvailable: behind !== null && behind > 0 ? true : version.updateAvailable,
+        commitsBehind: behind,
+        commits: Array.isArray(info?.commits) ? info.commits : [],
+        commitsUrl: typeof info?.commitsUrl === "string" ? info.commitsUrl : null,
+        commitSource: info?.source === "git" || info?.source === "env" ? info.source : "none",
+        upstreamTip: typeof info?.upstreamTip === "string" ? info.upstreamTip : null,
+        commitsAnchored: info?.anchored === true,
+        commitsFetched: info?.fetched === true,
       };
     },
   };

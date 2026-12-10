@@ -26,6 +26,7 @@ import {
   readDismissedVersion,
   rememberDismissedVersion,
   shouldOfferUpdate,
+  updateDismissToken,
 } from "./components/UpdateAvailableDialog";
 import { OverviewPage } from "./components/OverviewPage/OverviewPage";
 import { ShowcasePage } from "./components/ShowcasePage/ShowcasePage";
@@ -408,11 +409,15 @@ function DashboardApp() {
 
   const closeUpdate = useCallback(() => {
     setShowUpdate(false);
-    if (updateStatus?.latestVersion) rememberDismissedVersion(updateStatus.latestVersion);
+    const token = updateDismissToken(updateStatus);
+    if (token) rememberDismissedVersion(token);
   }, [updateStatus]);
 
   const handleSettingsSaved = useCallback((s: Settings) => {
     setSettings(s);
+    // The commit notice is read on the next status call, and the server caches
+    // the version, so turning the toggle on should look again without a reload.
+    fetchUpdateStatus().then(setUpdateStatus).catch(() => {});
   }, []);
 
   // One layout density: compact. (The old per-browser "comfortable" option is gone, so a saved
@@ -616,7 +621,16 @@ function DashboardApp() {
           authMode={authMode}
           showApiKeys={apiKeysEnabled}
           showTraining={trainingEnabled}
-          updateVersion={updateStatus?.updateAvailable ? updateStatus.latestVersion : null}
+          updateVersion={
+            updateStatus?.updateAvailable && updateStatus.latestVersion && updateStatus.latestVersion !== updateStatus.currentVersion
+              ? updateStatus.latestVersion
+              : null
+          }
+          updateCommits={
+            updateStatus?.updateAvailable && (updateStatus.commitsBehind ?? 0) > 0 && updateStatus.latestVersion === updateStatus.currentVersion
+              ? updateStatus.commitsBehind
+              : null
+          }
           onOpenUpdate={() => setShowUpdate(true)}
         />
         <div className="side-strip" aria-hidden={!sideHidden}>
@@ -647,16 +661,26 @@ function DashboardApp() {
             <button type="button" className="search-trigger" onClick={() => setShowPalette(true)} aria-label={t("nav.openSearch")}>
               <SearchIcon className="h-4 w-4" />
             </button>
-            {updateStatus?.updateAvailable && updateStatus.latestVersion ? (
+            {updateStatus?.updateAvailable && (updateStatus.latestVersion !== updateStatus.currentVersion && updateStatus.latestVersion || (updateStatus.commitsBehind ?? 0) > 0) ? (
               <button
                 type="button"
                 className="topbar-update"
                 onClick={() => setShowUpdate(true)}
-                aria-label={t("update.badge", { version: updateStatus.latestVersion })}
-                title={t("update.badge", { version: updateStatus.latestVersion })}
+                aria-label={
+                  updateStatus.latestVersion && updateStatus.latestVersion !== updateStatus.currentVersion
+                    ? t("update.badge", { version: updateStatus.latestVersion })
+                    : t("update.commitsBadge", { count: updateStatus.commitsBehind ?? 0 })
+                }
+                title={
+                  updateStatus.latestVersion && updateStatus.latestVersion !== updateStatus.currentVersion
+                    ? t("update.badge", { version: updateStatus.latestVersion })
+                    : t("update.commitsBadge", { count: updateStatus.commitsBehind ?? 0 })
+                }
               >
                 <span className="topbar-update__dot" aria-hidden />
-                v{updateStatus.latestVersion}
+                {updateStatus.latestVersion && updateStatus.latestVersion !== updateStatus.currentVersion
+                  ? `v${updateStatus.latestVersion}`
+                  : t("update.commitsShort", { count: updateStatus.commitsBehind ?? 0 })}
               </button>
             ) : null}
             <ThemeSwitch />

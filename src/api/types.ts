@@ -1506,6 +1506,24 @@ export interface UpdateStatus {
   notes: string | null;
   /** Last successful check (ms epoch); null when none. */
   checkedAt: number | null;
+  /**
+   * Commits on upstream main that are not ancestors of the running HEAD.
+   * Absent unless Settings → Also notify about new commits is on.
+   * Null when the count cannot be made (no git, rate limit, or no shared history).
+   */
+  commitsBehind?: number | null;
+  /** Newest one or two of those commits. */
+  commits?: { sha: string; subject: string }[];
+  /** Compare view when a shared ancestor is known; otherwise the branch history. */
+  commitsUrl?: string | null;
+  /** Where the running commit came from. Absent when the commit notice is off. */
+  commitSource?: "git" | "env" | "none";
+  /** Tip of upstream main from the last commit read, for dismissing that notice. */
+  upstreamTip?: string | null;
+  /** True when the running history met upstream main inside the fetched window. */
+  commitsAnchored?: boolean;
+  /** True when the commit look finished (including "there is no git"). False after a quiet failure. */
+  commitsFetched?: boolean;
 }
 
 export interface InferenceActivity {
@@ -1617,6 +1635,11 @@ export interface Settings {
   healthTempCriticalC: number;
   /** Stream-sample engines without gauges (Pico): measured from one tiny streamed completion every 15 s. Off by default. */
   llmStreamSample?: boolean;
+  /**
+   * Also notify when upstream main has commits this checkout does not contain.
+   * Off by default. SPARKDASH_UPDATE_CHECK=off still disables the check entirely.
+   */
+  notifyUpstreamCommits?: boolean;
 }
 
 export type OccupancyBadge = "unknown" | "generating" | "stalled";

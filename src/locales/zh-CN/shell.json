@@ -169,7 +169,14 @@
     "keepsData": "设置和历史保存在主机上，不会丢失。sparkDash 不会自行更新。",
     "fullChangelog": "完整更新日志",
     "notNow": "稍后再说",
-    "unknown": "未知"
+    "unknown": "未知",
+    "commitsBehind": "上游 main 上有 {{count}} 个提交不在此检出中。",
+    "commitsBadge": "上游 main 上有 {{count}} 个提交不在此检出中",
+    "commitsShort": "{{count}} 个提交",
+    "commitsCompare": "查看这些提交",
+    "commitsNoGit": "此安装没有 git 历史，因此只比较版本。将 SPARKDASH_GIT_SHA 设为构建时的提交后才能计数。",
+    "commitsFromEnv": "提交计数使用 SPARKDASH_GIT_SHA，而不是 git 检出。",
+    "commitsUnplaced": "正在运行的提交不在上游 main 的近期历史中，因此无法得知落后多少个提交。"
   },
   "app": {
     "settingsError": "无法加载设置：{{detail}}。请重新加载以重试。",

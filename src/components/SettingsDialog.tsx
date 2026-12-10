@@ -770,6 +770,15 @@ export function SettingsDialog({ open, onClose, onSaved, onOpenHarness, section 
             </div>
           </SettingRow>
 
+          {settings ? (
+            <ToggleRow
+              title={t("toggles.updateCommits.title")}
+              help={t("toggles.updateCommits.help")}
+              checked={Boolean(settings.notifyUpstreamCommits)}
+              onChange={(v) => update({ notifyUpstreamCommits: v })}
+            />
+          ) : null}
+
           <div className="settings-links">
             <span>{t("about.version", { version: displayVersion })}</span>
             <span aria-hidden>·</span>
